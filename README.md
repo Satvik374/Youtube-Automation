@@ -1,0 +1,96 @@
+# YouTube Shorts Automater
+
+Local dashboard for publishing pre-made YouTube Shorts from Google Drive. The app connects a Drive account and a separate YouTube account, picks a random unused video from a saved Drive folder, generates metadata with Evomap, shows an editable draft, and publishes publicly only after **Confirm Publish**.
+
+## Redirect URIs
+
+Add both URLs to the Google OAuth client in Google Cloud Console:
+
+```text
+http://localhost:3000/api/auth/drive/callback
+http://localhost:3000/api/auth/youtube/callback
+```
+
+## Google Cloud Setup
+
+Enable these APIs in the same Google Cloud project as the OAuth client:
+
+- Google Drive API
+- YouTube Data API v3
+
+The OAuth consent screen needs these scopes:
+
+```text
+https://www.googleapis.com/auth/drive.readonly
+https://www.googleapis.com/auth/youtube.upload
+openid
+email
+profile
+```
+
+## Environment
+
+Copy `.env.example` to `.env` and fill in the values:
+
+```text
+GOOGLE_CLIENT_ID=your-google-oauth-client-id
+GOOGLE_CLIENT_SECRET=your-google-oauth-client-secret
+EVOMAP_API_KEY=your-evomap-api-key
+EVOMAP_BASE_URL=https://api.evomap.ai/
+EVOMAP_MODEL=evomap-deepseek-v4-flash
+APP_URL=http://localhost:3000
+```
+
+`.env` is ignored by git. Do not commit OAuth secrets or API keys.
+
+## Run Locally
+
+Install dependencies:
+
+```bash
+npm install
+```
+
+Start the website:
+
+```bash
+npm run dev
+```
+
+Open:
+
+```text
+http://localhost:3000
+```
+
+## Use The App
+
+1. Connect Google Drive.
+2. Connect YouTube.
+3. Paste and save a Google Drive folder URL or folder ID.
+4. Click **Generate Upload Draft**.
+5. Review or edit the title, description, and tags.
+6. Click **Confirm Publish Publicly**.
+
+The app records uploaded Drive file IDs in local SQLite storage at `data/app.sqlite`, so already uploaded videos are skipped later.
+
+## Verification
+
+Run tests:
+
+```bash
+npm test
+```
+
+Run a production build:
+
+```bash
+npm run build
+```
+
+## Notes
+
+- This version is local-only and starts uploads only from the website button.
+- There is no daily scheduler in this version.
+- YouTube videos are uploaded with privacy status `public`.
+- If OAuth fails after changing scopes or redirect URIs, reconnect the affected account from the dashboard.
