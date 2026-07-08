@@ -1,0 +1,390 @@
+import { mkdirSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import type { GeneratedMetadata } from "./metadata";
+
+export type Provider = "drive" | "youtube";
+
+export type ConnectionRow = {
+  provider: Provider;
+  accountEmail: string | null;
+  accessToken: string;
+  refreshToken: string | null;
+  expiryDate: number | null;
+  scope: string | null;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type SaveConnectionInput = {
+  provider: Provider;
+  accountEmail?: string | null;
+  accessToken: string;
+  refreshToken?: string | null;
+  expiryDate?: number | null;
+  scope?: string | null;
+};
+
+export type UploadDraftStatus = "pending" | "published" | "failed";
+
+export type UploadDraftRow = {
+  id: number;
+  driveFileId: string;
+  driveFileName: string;
+  driveMimeType: string | null;
+  driveSize: string | null;
+  title: string;
+  description: string;
+  tags: string[];
+  status: UploadDraftStatus;
+  youtubeVideoId: string | null;
+  errorMessage: string | null;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type CreateUploadDraftInput = {
+  driveFileId: string;
+  driveFileName: string;
+  driveMimeType?: string | null;
+  driveSize?: string | null;
+  metadata: GeneratedMetadata;
+};
+
+export type UploadHistoryRow = {
+  id: number;
+  driveFileId: string;
+  driveFileName: string;
+  youtubeVideoId: string;
+  finalTitle: string;
+  publishedUrl: string;
+  publishedAt: string;
+};
+
+export type CreateUploadHistoryInput = {
+  driveFileId: string;
+  driveFileName: string;
+  youtubeVideoId: string;
+  finalTitle: string;
+  publishedUrl: string;
+};
+
+let database: DatabaseSync | null = null;
+
+function databasePath(): string {
+  return process.env.SQLITE_PATH?.trim() || join(process.cwd(), "data", "app.sqlite");
+}
+
+export function getDb(): DatabaseSync {
+  if (database) {
+    return database;
+  }
+
+  const path = databasePath();
+  mkdirSync(dirname(path), { recursive: true });
+  database = new DatabaseSync(path);
+  initializeSchema(database);
+  return database;
+}
+
+export function resetDbForTests(path: string): void {
+  database?.close();
+  database = new DatabaseSync(path);
+  initializeSchema(database);
+}
+
+function initializeSchema(db: DatabaseSync): void {
+  db.exec(`
+    PRAGMA journal_mode = WAL;
+    PRAGMA foreign_keys = ON;
+
+    CREATE TABLE IF NOT EXISTS connections (
+      provider TEXT PRIMARY KEY CHECK (provider IN ('drive', 'youtube')),
+      account_email TEXT,
+      access_token TEXT NOT NULL,
+      refresh_token TEXT,
+      expiry_date INTEGER,
+      scope TEXT,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE TABLE IF NOT EXISTS settings (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL,
+      updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE TABLE IF NOT EXISTS upload_drafts (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      drive_file_id TEXT NOT NULL,
+      drive_file_name TEXT NOT NULL,
+      drive_mime_type TEXT,
+      drive_size TEXT,
+      title TEXT NOT NULL,
+      description TEXT NOT NULL,
+      tags_json TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'published', 'failed')),
+      youtube_video_id TEXT,
+      error_message TEXT,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE TABLE IF NOT EXISTS upload_history (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      drive_file_id TEXT NOT NULL UNIQUE,
+      drive_file_name TEXT NOT NULL,
+      youtube_video_id TEXT NOT NULL UNIQUE,
+      final_title TEXT NOT NULL,
+      published_url TEXT NOT NULL,
+      published_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+  `);
+}
+
+type ConnectionDbRow = {
+  provider: Provider;
+  account_email: string | null;
+  access_token: string;
+  refresh_token: string | null;
+  expiry_date: number | null;
+  scope: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+type UploadDraftDbRow = {
+  id: number;
+  drive_file_id: string;
+  drive_file_name: string;
+  drive_mime_type: string | null;
+  drive_size: string | null;
+  title: string;
+  description: string;
+  tags_json: string;
+  status: UploadDraftStatus;
+  youtube_video_id: string | null;
+  error_message: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+type UploadHistoryDbRow = {
+  id: number;
+  drive_file_id: string;
+  drive_file_name: string;
+  youtube_video_id: string;
+  final_title: string;
+  published_url: string;
+  published_at: string;
+};
+
+function mapConnection(row: ConnectionDbRow): ConnectionRow {
+  return {
+    provider: row.provider,
+    accountEmail: row.account_email,
+    accessToken: row.access_token,
+    refreshToken: row.refresh_token,
+    expiryDate: row.expiry_date,
+    scope: row.scope,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at
+  };
+}
+
+function parseTags(value: string): string[] {
+  try {
+    const parsed = JSON.parse(value);
+    return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+function mapDraft(row: UploadDraftDbRow): UploadDraftRow {
+  return {
+    id: row.id,
+    driveFileId: row.drive_file_id,
+    driveFileName: row.drive_file_name,
+    driveMimeType: row.drive_mime_type,
+    driveSize: row.drive_size,
+    title: row.title,
+    description: row.description,
+    tags: parseTags(row.tags_json),
+    status: row.status,
+    youtubeVideoId: row.youtube_video_id,
+    errorMessage: row.error_message,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at
+  };
+}
+
+function mapHistory(row: UploadHistoryDbRow): UploadHistoryRow {
+  return {
+    id: row.id,
+    driveFileId: row.drive_file_id,
+    driveFileName: row.drive_file_name,
+    youtubeVideoId: row.youtube_video_id,
+    finalTitle: row.final_title,
+    publishedUrl: row.published_url,
+    publishedAt: row.published_at
+  };
+}
+
+export function getConnection(provider: Provider): ConnectionRow | null {
+  const row = getDb()
+    .prepare("SELECT * FROM connections WHERE provider = ?")
+    .get(provider) as ConnectionDbRow | undefined;
+
+  return row ? mapConnection(row) : null;
+}
+
+export function saveConnection(input: SaveConnectionInput): ConnectionRow {
+  const existing = getConnection(input.provider);
+  const refreshToken = input.refreshToken ?? existing?.refreshToken ?? null;
+
+  getDb()
+    .prepare(
+      `
+      INSERT INTO connections (provider, account_email, access_token, refresh_token, expiry_date, scope, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+      ON CONFLICT(provider) DO UPDATE SET
+        account_email = excluded.account_email,
+        access_token = excluded.access_token,
+        refresh_token = excluded.refresh_token,
+        expiry_date = excluded.expiry_date,
+        scope = excluded.scope,
+        updated_at = CURRENT_TIMESTAMP
+    `
+    )
+    .run(
+      input.provider,
+      input.accountEmail ?? existing?.accountEmail ?? null,
+      input.accessToken,
+      refreshToken,
+      input.expiryDate ?? null,
+      input.scope ?? null
+    );
+
+  const saved = getConnection(input.provider);
+  if (!saved) {
+    throw new Error(`Failed to save ${input.provider} connection.`);
+  }
+
+  return saved;
+}
+
+export function getSetting(key: string): string {
+  const row = getDb().prepare("SELECT value FROM settings WHERE key = ?").get(key) as { value: string } | undefined;
+  return row?.value ?? "";
+}
+
+export function setSetting(key: string, value: string): void {
+  getDb()
+    .prepare(
+      `
+      INSERT INTO settings (key, value, updated_at)
+      VALUES (?, ?, CURRENT_TIMESTAMP)
+      ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP
+    `
+    )
+    .run(key, value);
+}
+
+export function getUploadedDriveFileIds(): Set<string> {
+  const rows = getDb().prepare("SELECT drive_file_id FROM upload_history").all() as { drive_file_id: string }[];
+  return new Set(rows.map((row) => row.drive_file_id));
+}
+
+export function createUploadDraft(input: CreateUploadDraftInput): UploadDraftRow {
+  const result = getDb()
+    .prepare(
+      `
+      INSERT INTO upload_drafts (
+        drive_file_id,
+        drive_file_name,
+        drive_mime_type,
+        drive_size,
+        title,
+        description,
+        tags_json
+      )
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+    `
+    )
+    .run(
+      input.driveFileId,
+      input.driveFileName,
+      input.driveMimeType ?? null,
+      input.driveSize ?? null,
+      input.metadata.title,
+      input.metadata.description,
+      JSON.stringify(input.metadata.tags)
+    );
+
+  const draft = getUploadDraft(Number(result.lastInsertRowid));
+  if (!draft) {
+    throw new Error("Failed to create upload draft.");
+  }
+
+  return draft;
+}
+
+export function getUploadDraft(id: number): UploadDraftRow | null {
+  const row = getDb().prepare("SELECT * FROM upload_drafts WHERE id = ?").get(id) as UploadDraftDbRow | undefined;
+  return row ? mapDraft(row) : null;
+}
+
+export function markDraftPublished(id: number, youtubeVideoId: string): void {
+  getDb()
+    .prepare(
+      `
+      UPDATE upload_drafts
+      SET status = 'published', youtube_video_id = ?, error_message = NULL, updated_at = CURRENT_TIMESTAMP
+      WHERE id = ?
+    `
+    )
+    .run(youtubeVideoId, id);
+}
+
+export function markDraftFailed(id: number, message: string): void {
+  getDb()
+    .prepare(
+      `
+      UPDATE upload_drafts
+      SET status = 'failed', error_message = ?, updated_at = CURRENT_TIMESTAMP
+      WHERE id = ?
+    `
+    )
+    .run(message, id);
+}
+
+export function insertUploadHistory(input: CreateUploadHistoryInput): UploadHistoryRow {
+  const result = getDb()
+    .prepare(
+      `
+      INSERT INTO upload_history (drive_file_id, drive_file_name, youtube_video_id, final_title, published_url)
+      VALUES (?, ?, ?, ?, ?)
+    `
+    )
+    .run(input.driveFileId, input.driveFileName, input.youtubeVideoId, input.finalTitle, input.publishedUrl);
+
+  const row = getDb()
+    .prepare("SELECT * FROM upload_history WHERE id = ?")
+    .get(Number(result.lastInsertRowid)) as UploadHistoryDbRow | undefined;
+
+  if (!row) {
+    throw new Error("Failed to record upload history.");
+  }
+
+  return mapHistory(row);
+}
+
+export function listRecentUploads(limit = 10): UploadHistoryRow[] {
+  const rows = getDb()
+    .prepare("SELECT * FROM upload_history ORDER BY published_at DESC, id DESC LIMIT ?")
+    .all(limit) as UploadHistoryDbRow[];
+
+  return rows.map(mapHistory);
+}
