@@ -1,3 +1,7 @@
+import { google } from "googleapis";
+import { AppError } from "./errors";
+import { getAuthorizedOAuthClient } from "./oauth";
+
 export type DriveVideoFile = {
   id: string;
   name: string;
@@ -29,4 +33,45 @@ export function selectRandomUnusedVideo(
 
   const index = Math.min(Math.floor(random() * available.length), available.length - 1);
   return available[index];
+}
+
+function escapeDriveQueryValue(value: string): string {
+  return value.replace(/\\/g, "\\\\").replace(/'/g, "\\'");
+}
+
+export async function listDriveVideos(folderId: string): Promise<DriveVideoFile[]> {
+  const drive = google.drive({
+    version: "v3",
+    auth: getAuthorizedOAuthClient("drive")
+  });
+  const files: DriveVideoFile[] = [];
+  let pageToken: string | undefined;
+
+  do {
+    const response = await drive.files.list({
+      q: `'${escapeDriveQueryValue(folderId)}' in parents and trashed = false and mimeType contains 'video/'`,
+      fields: "nextPageToken, files(id, name, mimeType, size)",
+      pageSize: 1000,
+      pageToken
+    });
+
+    for (const file of response.data.files ?? []) {
+      if (file.id && file.name) {
+        files.push({
+          id: file.id,
+          name: file.name,
+          mimeType: file.mimeType,
+          size: file.size
+        });
+      }
+    }
+
+    pageToken = response.data.nextPageToken ?? undefined;
+  } while (pageToken);
+
+  if (files.length === 0) {
+    throw new AppError("No video files were found in the configured Drive folder.", 404, "DRIVE_FOLDER_EMPTY");
+  }
+
+  return files;
 }

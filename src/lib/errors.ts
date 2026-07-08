@@ -1,3 +1,5 @@
+import { ZodError } from "zod";
+
 export class AppError extends Error {
   readonly status: number;
   readonly code: string;
@@ -16,6 +18,14 @@ export function toErrorPayload(error: unknown): { message: string; code: string;
       message: error.message,
       code: error.code,
       status: error.status
+    };
+  }
+
+  if (error instanceof ZodError) {
+    return {
+      message: error.issues[0]?.message ?? "Invalid request.",
+      code: "VALIDATION_ERROR",
+      status: 400
     };
   }
 
