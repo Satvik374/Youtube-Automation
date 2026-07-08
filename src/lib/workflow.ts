@@ -1,16 +1,24 @@
+import type { Readable } from "node:stream";
 import {
   createUploadDraft as createUploadDraftRecord,
+  insertUploadHistory,
   getConnection,
   getSetting,
+  getUploadDraft,
   getUploadedDriveFileIds as getUploadedDriveFileIdsRecord,
+  markDraftFailed,
+  markDraftPublished,
+  type CreateUploadHistoryInput,
   type CreateUploadDraftInput,
   type Provider,
-  type UploadDraftRow
+  type UploadDraftRow,
+  type UploadHistoryRow
 } from "./db";
 import { AppError } from "./errors";
 import { generateMetadataFromEvomap } from "./evomap";
-import { listDriveVideos, selectRandomUnusedVideo, type DriveVideoFile } from "./google-drive";
+import { downloadDriveFile, listDriveVideos, selectRandomUnusedVideo, type DriveVideoFile } from "./google-drive";
 import type { GeneratedMetadata } from "./metadata";
+import { uploadPublicVideoToYoutube, type YouTubeUploadResult } from "./youtube";
 
 export type DraftWorkflowDependencies = {
   hasConnection: (provider: Provider) => boolean;
@@ -66,4 +74,96 @@ export async function createUploadDraft(
     driveSize: selected.size ?? null,
     metadata
   });
+}
+
+export type PublishInput = {
+  title: string;
+  description: string;
+  tags: string[];
+};
+
+export type PublishWorkflowDependencies = {
+  getDraft: (draftId: number) => UploadDraftRow | null;
+  downloadDriveFile: (fileId: string) => Promise<Readable>;
+  uploadToYoutube: (input: PublishInput & { media: Readable; draft: UploadDraftRow }) => Promise<YouTubeUploadResult>;
+  markDraftPublished: (draftId: number, youtubeVideoId: string) => void;
+  markDraftFailed: (draftId: number, message: string) => void;
+  recordHistory: (input: CreateUploadHistoryInput) => UploadHistoryRow;
+};
+
+function defaultPublishWorkflowDependencies(): PublishWorkflowDependencies {
+  return {
+    getDraft: getUploadDraft,
+    downloadDriveFile,
+    uploadToYoutube: ({ media, title, description, tags }) =>
+      uploadPublicVideoToYoutube({
+        media,
+        title,
+        description,
+        tags
+      }),
+    markDraftPublished,
+    markDraftFailed,
+    recordHistory: insertUploadHistory
+  };
+}
+
+function cleanPublishInput(input: PublishInput): PublishInput {
+  const title = input.title.trim();
+  const description = input.description.trim();
+  const tags = input.tags.map((tag) => tag.trim()).filter(Boolean).slice(0, 15);
+
+  if (!title) {
+    throw new AppError("Title is required before publishing.", 400, "TITLE_REQUIRED");
+  }
+
+  if (!description) {
+    throw new AppError("Description is required before publishing.", 400, "DESCRIPTION_REQUIRED");
+  }
+
+  return {
+    title,
+    description,
+    tags
+  };
+}
+
+export async function publishDraft(
+  draftId: number,
+  input: PublishInput,
+  dependencies: PublishWorkflowDependencies = defaultPublishWorkflowDependencies()
+): Promise<UploadHistoryRow> {
+  const draft = dependencies.getDraft(draftId);
+
+  if (!draft) {
+    throw new AppError("Draft not found.", 404, "DRAFT_NOT_FOUND");
+  }
+
+  if (draft.status === "published") {
+    throw new AppError("This draft is already published.", 409, "DRAFT_ALREADY_PUBLISHED");
+  }
+
+  const metadata = cleanPublishInput(input);
+
+  try {
+    const media = await dependencies.downloadDriveFile(draft.driveFileId);
+    const youtubeUpload = await dependencies.uploadToYoutube({
+      ...metadata,
+      media,
+      draft
+    });
+    const history = dependencies.recordHistory({
+      driveFileId: draft.driveFileId,
+      driveFileName: draft.driveFileName,
+      youtubeVideoId: youtubeUpload.videoId,
+      finalTitle: metadata.title,
+      publishedUrl: youtubeUpload.url
+    });
+
+    dependencies.markDraftPublished(draft.id, youtubeUpload.videoId);
+    return history;
+  } catch (error) {
+    dependencies.markDraftFailed(draft.id, error instanceof Error ? error.message : "Publish failed.");
+    throw error;
+  }
 }

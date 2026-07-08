@@ -1,3 +1,4 @@
+import type { Readable } from "node:stream";
 import { google } from "googleapis";
 import { AppError } from "./errors";
 import { getAuthorizedOAuthClient } from "./oauth";
@@ -74,4 +75,23 @@ export async function listDriveVideos(folderId: string): Promise<DriveVideoFile[
   }
 
   return files;
+}
+
+export async function downloadDriveFile(fileId: string): Promise<Readable> {
+  const drive = google.drive({
+    version: "v3",
+    auth: getAuthorizedOAuthClient("drive")
+  });
+
+  const response = await drive.files.get(
+    {
+      fileId,
+      alt: "media"
+    },
+    {
+      responseType: "stream"
+    }
+  );
+
+  return response.data as Readable;
 }
