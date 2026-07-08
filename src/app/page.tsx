@@ -7,6 +7,7 @@ import {
   FolderOpen,
   History,
   LoaderCircle,
+  LogOut,
   RefreshCw,
   Save,
   Settings2,
@@ -33,6 +34,7 @@ type UploadHistory = {
   id: number;
   driveFileId: string;
   driveFileName: string;
+  copiedDriveFileId: string | null;
   youtubeVideoId: string;
   finalTitle: string;
   publishedUrl: string;
@@ -42,10 +44,12 @@ type UploadHistory = {
 type AppStatus = {
   setup: SetupStatus;
   driveConnected: boolean;
+  driveHasWriteScope: boolean;
   youtubeConnected: boolean;
   driveAccountEmail: string;
   youtubeAccountEmail: string;
   driveFolderId: string;
+  uploadedFolderId: string;
   recentUploads: UploadHistory[];
 };
 
@@ -71,10 +75,12 @@ const emptyStatus: AppStatus = {
     ready: false
   },
   driveConnected: false,
+  driveHasWriteScope: false,
   youtubeConnected: false,
   driveAccountEmail: "",
   youtubeAccountEmail: "",
   driveFolderId: "",
+  uploadedFolderId: "",
   recentUploads: []
 };
 
@@ -110,17 +116,26 @@ function StatusPill({ ready, label, detail }: { ready: boolean; label: string; d
 
 export default function Home() {
   const [status, setStatus] = useState<AppStatus>(emptyStatus);
-  const [folderInput, setFolderInput] = useState("");
+  const [sourceFolderInput, setSourceFolderInput] = useState("");
+  const [uploadedFolderInput, setUploadedFolderInput] = useState("");
   const [draft, setDraft] = useState<UploadDraft | null>(null);
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [tagsText, setTagsText] = useState("");
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
-  const [loading, setLoading] = useState<"status" | "settings" | "draft" | "publish" | "">("status");
+  const [loading, setLoading] = useState<
+    "status" | "settings" | "draft" | "publish" | "drive-disconnect" | "youtube-disconnect" | ""
+  >("status");
 
   const canGenerate = useMemo(
-    () => status.driveConnected && status.youtubeConnected && Boolean(status.driveFolderId) && status.setup.evomapConfigured,
+    () =>
+      status.driveConnected &&
+      status.driveHasWriteScope &&
+      status.youtubeConnected &&
+      Boolean(status.driveFolderId) &&
+      Boolean(status.uploadedFolderId) &&
+      status.setup.evomapConfigured,
     [status]
   );
 
@@ -129,7 +144,8 @@ export default function Home() {
     try {
       const data = await requestJson<AppStatus>("/api/status");
       setStatus(data);
-      setFolderInput(data.driveFolderId);
+      setSourceFolderInput(data.driveFolderId);
+      setUploadedFolderInput(data.uploadedFolderId);
     } catch (statusError) {
       setError(statusError instanceof Error ? statusError.message : "Could not load status.");
     } finally {
@@ -155,23 +171,53 @@ export default function Home() {
     }
   }, []);
 
-  async function saveFolder(event: FormEvent<HTMLFormElement>) {
+  async function saveFolders(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setError("");
     setNotice("");
     setLoading("settings");
 
     try {
-      const data = await requestJson<{ driveFolderId: string }>("/api/settings", {
+      const data = await requestJson<{ driveFolderId: string; uploadedFolderId: string }>("/api/settings", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ driveFolderInput: folderInput })
+        body: JSON.stringify({
+          driveFolderInput: sourceFolderInput,
+          uploadedFolderInput
+        })
       });
-      setNotice("Drive folder saved.");
-      setStatus((current) => ({ ...current, driveFolderId: data.driveFolderId }));
-      setFolderInput(data.driveFolderId);
+      setNotice("Drive folders saved.");
+      setStatus((current) => ({
+        ...current,
+        driveFolderId: data.driveFolderId,
+        uploadedFolderId: data.uploadedFolderId
+      }));
+      setSourceFolderInput(data.driveFolderId);
+      setUploadedFolderInput(data.uploadedFolderId);
     } catch (saveError) {
-      setError(saveError instanceof Error ? saveError.message : "Could not save folder.");
+      setError(saveError instanceof Error ? saveError.message : "Could not save folders.");
+    } finally {
+      setLoading("");
+    }
+  }
+
+  async function disconnectAccount(provider: "drive" | "youtube") {
+    setError("");
+    setNotice("");
+    setLoading(`${provider}-disconnect`);
+
+    try {
+      await requestJson<{ disconnected: "drive" | "youtube" }>(`/api/auth/${provider}/connection`, {
+        method: "DELETE"
+      });
+      setDraft(null);
+      setTitle("");
+      setDescription("");
+      setTagsText("");
+      setNotice(`${provider === "drive" ? "Google Drive" : "YouTube"} disconnected.`);
+      await refreshStatus();
+    } catch (disconnectError) {
+      setError(disconnectError instanceof Error ? disconnectError.message : "Could not disconnect account.");
     } finally {
       setLoading("");
     }
@@ -248,16 +294,29 @@ export default function Home() {
           detail={status.setup.googleConfigured ? "Client configured" : "Missing Google credentials"}
         />
         <StatusPill
-          ready={status.driveConnected}
+          ready={status.driveConnected && status.driveHasWriteScope}
           label="Drive"
-          detail={status.driveAccountEmail || "Connect Drive account"}
+          detail={
+            status.driveConnected && !status.driveHasWriteScope
+              ? "Reconnect Drive for folder copying"
+              : status.driveAccountEmail || "Connect Drive account"
+          }
         />
         <StatusPill
           ready={status.youtubeConnected}
           label="YouTube"
           detail={status.youtubeAccountEmail || "Connect YouTube account"}
         />
-        <StatusPill ready={Boolean(status.driveFolderId)} label="Folder" detail={status.driveFolderId || "Folder URL/ID required"} />
+        <StatusPill
+          ready={Boolean(status.driveFolderId)}
+          label="Source folder"
+          detail={status.driveFolderId || "Source folder URL/ID required"}
+        />
+        <StatusPill
+          ready={Boolean(status.uploadedFolderId)}
+          label="Uploaded folder"
+          detail={status.uploadedFolderId || "Uploaded folder URL/ID required"}
+        />
         <StatusPill ready={status.setup.evomapConfigured} label="Evomap" detail={status.setup.evomapConfigured ? "AI ready" : "API key missing"} />
       </section>
 
@@ -287,9 +346,21 @@ export default function Home() {
                 <strong>Google Drive</strong>
                 <span>{status.driveConnected ? status.driveAccountEmail || "Connected" : "Choose the account that owns your Shorts folder."}</span>
               </div>
-              <a className="button secondary" href="/api/auth/drive/start">
-                Connect
-              </a>
+              {status.driveConnected ? (
+                <button
+                  className="button secondary danger"
+                  disabled={loading === "drive-disconnect"}
+                  onClick={() => disconnectAccount("drive")}
+                  type="button"
+                >
+                  {loading === "drive-disconnect" ? <LoaderCircle size={18} className="spin" /> : <LogOut size={18} />}
+                  Disconnect
+                </button>
+              ) : (
+                <a className="button secondary" href="/api/auth/drive/start">
+                  Connect
+                </a>
+              )}
             </div>
 
             <div className="connect-row">
@@ -300,9 +371,21 @@ export default function Home() {
                 <strong>YouTube</strong>
                 <span>{status.youtubeConnected ? status.youtubeAccountEmail || "Connected" : "Choose the channel account for public uploads."}</span>
               </div>
-              <a className="button secondary" href="/api/auth/youtube/start">
-                Connect
-              </a>
+              {status.youtubeConnected ? (
+                <button
+                  className="button secondary danger"
+                  disabled={loading === "youtube-disconnect"}
+                  onClick={() => disconnectAccount("youtube")}
+                  type="button"
+                >
+                  {loading === "youtube-disconnect" ? <LoaderCircle size={18} className="spin" /> : <LogOut size={18} />}
+                  Disconnect
+                </button>
+              ) : (
+                <a className="button secondary" href="/api/auth/youtube/start">
+                  Connect
+                </a>
+              )}
             </div>
           </div>
 
@@ -313,26 +396,35 @@ export default function Home() {
           </div>
         </div>
 
-        <form className="panel" onSubmit={saveFolder}>
+        <form className="panel" onSubmit={saveFolders}>
           <div className="panel-heading">
             <div>
-              <p className="section-kicker">Source folder</p>
-              <h2>Drive location</h2>
+              <p className="section-kicker">Drive folders</p>
+              <h2>Source and uploaded locations</h2>
             </div>
             <Save size={20} />
           </div>
-          <label className="field-label" htmlFor="folder">
-            Google Drive folder URL or ID
+          <label className="field-label" htmlFor="source-folder">
+            Source Shorts folder URL or ID
           </label>
           <input
-            id="folder"
-            value={folderInput}
-            onChange={(event) => setFolderInput(event.target.value)}
+            id="source-folder"
+            value={sourceFolderInput}
+            onChange={(event) => setSourceFolderInput(event.target.value)}
+            placeholder="https://drive.google.com/drive/folders/..."
+          />
+          <label className="field-label folder-gap" htmlFor="uploaded-folder">
+            Uploaded Shorts folder URL or ID
+          </label>
+          <input
+            id="uploaded-folder"
+            value={uploadedFolderInput}
+            onChange={(event) => setUploadedFolderInput(event.target.value)}
             placeholder="https://drive.google.com/drive/folders/..."
           />
           <button className="button primary" disabled={loading === "settings"} type="submit">
             {loading === "settings" ? <LoaderCircle size={18} className="spin" /> : <Save size={18} />}
-            Save folder
+            Save folders
           </button>
         </form>
 
@@ -357,7 +449,7 @@ export default function Home() {
           </button>
 
           {!canGenerate && (
-            <p className="hint">Connect both accounts, save a Drive folder, and add your Evomap API key before generating a draft.</p>
+            <p className="hint">Connect both accounts, save both Drive folders, and add your Evomap API key before generating a draft.</p>
           )}
 
           {draft && (

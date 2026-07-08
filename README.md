@@ -1,6 +1,6 @@
 # YouTube Shorts Automater
 
-Local dashboard for publishing pre-made YouTube Shorts from Google Drive. The app connects a Drive account and a separate YouTube account, picks a random unused video from a saved Drive folder, generates metadata with Evomap, shows an editable draft, and publishes publicly only after **Confirm Publish**.
+Local dashboard for publishing pre-made YouTube Shorts from Google Drive. The app connects a Drive account and a separate YouTube account, picks a random unused video from a saved source Drive folder, generates metadata with Evomap, shows an editable draft, publishes publicly only after **Confirm Publish**, and copies the uploaded short into a second Drive folder.
 
 ## Redirect URIs
 
@@ -21,7 +21,7 @@ Enable these APIs in the same Google Cloud project as the OAuth client:
 The OAuth consent screen needs these scopes:
 
 ```text
-https://www.googleapis.com/auth/drive.readonly
+https://www.googleapis.com/auth/drive
 https://www.googleapis.com/auth/youtube.upload
 openid
 email
@@ -67,12 +67,13 @@ http://localhost:3000
 
 1. Connect Google Drive.
 2. Connect YouTube.
-3. Paste and save a Google Drive folder URL or folder ID.
-4. Click **Generate Upload Draft**.
-5. Review or edit the title, description, and tags.
-6. Click **Confirm Publish Publicly**.
+3. Paste and save the source Shorts Google Drive folder URL or folder ID.
+4. Paste and save the uploaded Shorts Google Drive folder URL or folder ID.
+5. Click **Generate Upload Draft**.
+6. Review or edit the title, description, and tags.
+7. Click **Confirm Publish Publicly**.
 
-The app records uploaded Drive file IDs in local SQLite storage at `data/app.sqlite`, so already uploaded videos are skipped later.
+The app records uploaded Drive file IDs in local SQLite storage at `data/app.sqlite`, so already uploaded videos are skipped later. After YouTube publish succeeds, the original file stays in the source folder and a copy is saved to the uploaded Shorts folder.
 
 ## Verification
 
@@ -93,4 +94,4 @@ npm run build
 - This version is local-only and starts uploads only from the website button.
 - There is no daily scheduler in this version.
 - YouTube videos are uploaded with privacy status `public`.
-- If OAuth fails after changing scopes or redirect URIs, reconnect the affected account from the dashboard.
+- If OAuth fails after changing scopes or redirect URIs, disconnect and reconnect the affected account from the dashboard.

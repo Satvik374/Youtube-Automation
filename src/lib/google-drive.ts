@@ -95,3 +95,25 @@ export async function downloadDriveFile(fileId: string): Promise<Readable> {
 
   return response.data as Readable;
 }
+
+export async function copyDriveFileToFolder(fileId: string, folderId: string, fileName: string): Promise<string> {
+  const drive = google.drive({
+    version: "v3",
+    auth: getAuthorizedOAuthClient("drive")
+  });
+
+  const response = await drive.files.copy({
+    fileId,
+    fields: "id",
+    requestBody: {
+      name: fileName,
+      parents: [folderId]
+    }
+  });
+
+  if (!response.data.id) {
+    throw new AppError("Google Drive did not return a copied file ID.", 502, "DRIVE_COPY_MISSING_ID");
+  }
+
+  return response.data.id;
+}

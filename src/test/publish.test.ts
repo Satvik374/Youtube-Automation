@@ -7,6 +7,7 @@ import {
   type PublishWorkflowDependencies
 } from "../lib/workflow";
 import type { UploadDraftRow } from "../lib/db";
+import { AppError } from "../lib/errors";
 
 const draft: UploadDraftRow = {
   id: 12,
@@ -38,12 +39,15 @@ function makeDeps(overrides: Partial<PublishWorkflowDependencies> = {}): Publish
       videoId: "yt-123",
       url: "https://www.youtube.com/watch?v=yt-123"
     }),
+    getUploadedFolderId: () => "uploaded-folder-id",
+    copyUploadedDriveFile: async () => "copied-drive-file-id",
     markDraftPublished: () => undefined,
     markDraftFailed: () => undefined,
     recordHistory: (historyInput) => ({
       id: 4,
       driveFileId: historyInput.driveFileId,
       driveFileName: historyInput.driveFileName,
+      copiedDriveFileId: historyInput.copiedDriveFileId,
       youtubeVideoId: historyInput.youtubeVideoId,
       finalTitle: historyInput.finalTitle,
       publishedUrl: historyInput.publishedUrl,
@@ -72,14 +76,44 @@ describe("publishDraft", () => {
     );
   });
 
+  it("rejects before uploading when the uploaded folder is not configured", async () => {
+    let uploadAttempted = false;
+
+    await assert.rejects(
+      () =>
+        publishDraft(
+          12,
+          input,
+          makeDeps({
+            getUploadedFolderId: () => "",
+            uploadToYoutube: async () => {
+              uploadAttempted = true;
+              return {
+                videoId: "yt-123",
+                url: "https://www.youtube.com/watch?v=yt-123"
+              };
+            }
+          })
+        ),
+      /Uploaded Shorts folder/
+    );
+
+    assert.equal(uploadAttempted, false);
+  });
+
   it("writes history and marks the draft as published after upload", async () => {
     let markedVideoId = "";
     let recordedTitle = "";
+    let copiedToFolder = "";
 
     const upload = await publishDraft(
       12,
       input,
       makeDeps({
+        copyUploadedDriveFile: async (_fileId, folderId) => {
+          copiedToFolder = folderId;
+          return "copied-after-upload";
+        },
         markDraftPublished: (_draftId, youtubeVideoId) => {
           markedVideoId = youtubeVideoId;
         },
@@ -89,6 +123,7 @@ describe("publishDraft", () => {
             id: 5,
             driveFileId: historyInput.driveFileId,
             driveFileName: historyInput.driveFileName,
+            copiedDriveFileId: historyInput.copiedDriveFileId,
             youtubeVideoId: historyInput.youtubeVideoId,
             finalTitle: historyInput.finalTitle,
             publishedUrl: historyInput.publishedUrl,
@@ -100,7 +135,53 @@ describe("publishDraft", () => {
 
     assert.equal(upload.youtubeVideoId, "yt-123");
     assert.equal(upload.publishedUrl, "https://www.youtube.com/watch?v=yt-123");
+    assert.equal(upload.copiedDriveFileId, "copied-after-upload");
+    assert.equal(copiedToFolder, "uploaded-folder-id");
     assert.equal(markedVideoId, "yt-123");
     assert.equal(recordedTitle, "Edited Public Title");
+  });
+
+  it("maps invalid Google authorization during YouTube upload to a reconnect error", async () => {
+    let copyAttempted = false;
+    let failedMessage = "";
+
+    await assert.rejects(
+      () =>
+        publishDraft(
+          12,
+          input,
+          makeDeps({
+            uploadToYoutube: async () => {
+              const error = new Error("invalid_grant");
+              Object.assign(error, {
+                response: {
+                  data: {
+                    error: "invalid_grant",
+                    error_description: "Token has been expired or revoked."
+                  }
+                }
+              });
+              throw error;
+            },
+            copyUploadedDriveFile: async () => {
+              copyAttempted = true;
+              return "copy-should-not-run";
+            },
+            markDraftFailed: (_draftId, message) => {
+              failedMessage = message;
+            }
+          })
+        ),
+      (error) => {
+        assert.ok(error instanceof AppError);
+        assert.equal(error.status, 401);
+        assert.equal(error.code, "YOUTUBE_AUTH_INVALID");
+        assert.match(error.message, /Disconnect and reconnect YouTube/);
+        return true;
+      }
+    );
+
+    assert.equal(copyAttempted, false);
+    assert.match(failedMessage, /Disconnect and reconnect YouTube/);
   });
 });

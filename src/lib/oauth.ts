@@ -1,6 +1,6 @@
 import { google, type Auth } from "googleapis";
 import { getGoogleConfig, getRedirectUri } from "./config";
-import { getConnection, saveConnection, type ConnectionRow, type Provider } from "./db";
+import { deleteConnection, getConnection, saveConnection, type ConnectionRow, type Provider } from "./db";
 import { AppError } from "./errors";
 
 export type AuthProvider = Provider;
@@ -17,7 +17,7 @@ const PROVIDER_CONFIGS: Record<AuthProvider, ProviderConfig> = {
     provider: "drive",
     label: "Google Drive",
     callbackPath: "/api/auth/drive/callback",
-    scopes: ["https://www.googleapis.com/auth/drive.readonly", "openid", "email", "profile"]
+    scopes: ["https://www.googleapis.com/auth/drive", "openid", "email", "profile"]
   },
   youtube: {
     provider: "youtube",
@@ -33,6 +33,21 @@ export function parseAuthProvider(value: string): AuthProvider {
   }
 
   throw new AppError("Unsupported Google provider.", 404, "UNSUPPORTED_PROVIDER");
+}
+
+export async function disconnectProvider(provider: AuthProvider): Promise<void> {
+  const connection = getConnection(provider);
+
+  if (connection?.accessToken) {
+    const client = createOAuthClient(provider);
+    try {
+      await client.revokeToken(connection.accessToken);
+    } catch {
+      // Local disconnect should still succeed if Google token revocation is unavailable.
+    }
+  }
+
+  deleteConnection(provider);
 }
 
 export function getProviderConfig(provider: AuthProvider): ProviderConfig {

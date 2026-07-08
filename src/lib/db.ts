@@ -56,6 +56,7 @@ export type UploadHistoryRow = {
   id: number;
   driveFileId: string;
   driveFileName: string;
+  copiedDriveFileId: string | null;
   youtubeVideoId: string;
   finalTitle: string;
   publishedUrl: string;
@@ -65,6 +66,7 @@ export type UploadHistoryRow = {
 export type CreateUploadHistoryInput = {
   driveFileId: string;
   driveFileName: string;
+  copiedDriveFileId?: string | null;
   youtubeVideoId: string;
   finalTitle: string;
   publishedUrl: string;
@@ -148,12 +150,18 @@ function initializeSchema(db: DatabaseSync): void {
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       drive_file_id TEXT NOT NULL UNIQUE,
       drive_file_name TEXT NOT NULL,
+      copied_drive_file_id TEXT,
       youtube_video_id TEXT NOT NULL UNIQUE,
       final_title TEXT NOT NULL,
       published_url TEXT NOT NULL,
       published_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
     );
   `);
+
+  const historyColumns = db.prepare("PRAGMA table_info(upload_history)").all() as { name: string }[];
+  if (!historyColumns.some((column) => column.name === "copied_drive_file_id")) {
+    db.exec("ALTER TABLE upload_history ADD COLUMN copied_drive_file_id TEXT");
+  }
 }
 
 type ConnectionDbRow = {
@@ -187,6 +195,7 @@ type UploadHistoryDbRow = {
   id: number;
   drive_file_id: string;
   drive_file_name: string;
+  copied_drive_file_id: string | null;
   youtube_video_id: string;
   final_title: string;
   published_url: string;
@@ -238,6 +247,7 @@ function mapHistory(row: UploadHistoryDbRow): UploadHistoryRow {
     id: row.id,
     driveFileId: row.drive_file_id,
     driveFileName: row.drive_file_name,
+    copiedDriveFileId: row.copied_drive_file_id,
     youtubeVideoId: row.youtube_video_id,
     finalTitle: row.final_title,
     publishedUrl: row.published_url,
@@ -286,6 +296,10 @@ export function saveConnection(input: SaveConnectionInput): ConnectionRow {
   }
 
   return saved;
+}
+
+export function deleteConnection(provider: Provider): void {
+  getDb().prepare("DELETE FROM connections WHERE provider = ?").run(provider);
 }
 
 export function getSetting(key: string): string {
@@ -377,11 +391,18 @@ export function insertUploadHistory(input: CreateUploadHistoryInput): UploadHist
   const result = getDb()
     .prepare(
       `
-      INSERT INTO upload_history (drive_file_id, drive_file_name, youtube_video_id, final_title, published_url)
-      VALUES (?, ?, ?, ?, ?)
+      INSERT INTO upload_history (drive_file_id, drive_file_name, copied_drive_file_id, youtube_video_id, final_title, published_url)
+      VALUES (?, ?, ?, ?, ?, ?)
     `
     )
-    .run(input.driveFileId, input.driveFileName, input.youtubeVideoId, input.finalTitle, input.publishedUrl);
+    .run(
+      input.driveFileId,
+      input.driveFileName,
+      input.copiedDriveFileId ?? null,
+      input.youtubeVideoId,
+      input.finalTitle,
+      input.publishedUrl
+    );
 
   const row = getDb()
     .prepare("SELECT * FROM upload_history WHERE id = ?")

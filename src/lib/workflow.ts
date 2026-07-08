@@ -16,7 +16,13 @@ import {
 } from "./db";
 import { AppError } from "./errors";
 import { generateMetadataFromEvomap } from "./evomap";
-import { downloadDriveFile, listDriveVideos, selectRandomUnusedVideo, type DriveVideoFile } from "./google-drive";
+import {
+  copyDriveFileToFolder,
+  downloadDriveFile,
+  listDriveVideos,
+  selectRandomUnusedVideo,
+  type DriveVideoFile
+} from "./google-drive";
 import type { GeneratedMetadata } from "./metadata";
 import { uploadPublicVideoToYoutube, type YouTubeUploadResult } from "./youtube";
 
@@ -84,8 +90,10 @@ export type PublishInput = {
 
 export type PublishWorkflowDependencies = {
   getDraft: (draftId: number) => UploadDraftRow | null;
+  getUploadedFolderId: () => string;
   downloadDriveFile: (fileId: string) => Promise<Readable>;
   uploadToYoutube: (input: PublishInput & { media: Readable; draft: UploadDraftRow }) => Promise<YouTubeUploadResult>;
+  copyUploadedDriveFile: (fileId: string, folderId: string, fileName: string) => Promise<string>;
   markDraftPublished: (draftId: number, youtubeVideoId: string) => void;
   markDraftFailed: (draftId: number, message: string) => void;
   recordHistory: (input: CreateUploadHistoryInput) => UploadHistoryRow;
@@ -94,6 +102,7 @@ export type PublishWorkflowDependencies = {
 function defaultPublishWorkflowDependencies(): PublishWorkflowDependencies {
   return {
     getDraft: getUploadDraft,
+    getUploadedFolderId: () => getSetting("uploaded_folder_id"),
     downloadDriveFile,
     uploadToYoutube: ({ media, title, description, tags }) =>
       uploadPublicVideoToYoutube({
@@ -102,6 +111,7 @@ function defaultPublishWorkflowDependencies(): PublishWorkflowDependencies {
         description,
         tags
       }),
+    copyUploadedDriveFile: copyDriveFileToFolder,
     markDraftPublished,
     markDraftFailed,
     recordHistory: insertUploadHistory
@@ -128,6 +138,75 @@ function cleanPublishInput(input: PublishInput): PublishInput {
   };
 }
 
+type PublishProvider = "drive" | "youtube";
+
+const PUBLISH_PROVIDER_LABELS: Record<PublishProvider, string> = {
+  drive: "Google Drive",
+  youtube: "YouTube"
+};
+
+function serializeErrorPart(value: unknown): string {
+  if (typeof value === "string") {
+    return value;
+  }
+
+  if (value === null || value === undefined) {
+    return "";
+  }
+
+  try {
+    return JSON.stringify(value);
+  } catch {
+    return String(value);
+  }
+}
+
+function errorSearchText(error: unknown): string {
+  const errorLike = error as {
+    code?: unknown;
+    message?: unknown;
+    response?: {
+      data?: unknown;
+    };
+    errors?: unknown;
+  };
+
+  return [
+    errorLike.code,
+    errorLike.message,
+    errorLike.response?.data,
+    errorLike.errors
+  ]
+    .map(serializeErrorPart)
+    .join(" ")
+    .toLowerCase();
+}
+
+function normalizeProviderError(provider: PublishProvider, error: unknown): unknown {
+  if (error instanceof AppError) {
+    return error;
+  }
+
+  if (errorSearchText(error).includes("invalid_grant")) {
+    const label = PUBLISH_PROVIDER_LABELS[provider];
+    return new AppError(
+      `${label} authorization expired or was revoked. Disconnect and reconnect ${label}, then retry.`,
+      401,
+      `${provider.toUpperCase()}_AUTH_INVALID`
+    );
+  }
+
+  return error;
+}
+
+async function runProviderStep<T>(provider: PublishProvider, step: () => Promise<T>): Promise<T> {
+  try {
+    return await step();
+  } catch (error) {
+    throw normalizeProviderError(provider, error);
+  }
+}
+
 export async function publishDraft(
   draftId: number,
   input: PublishInput,
@@ -144,17 +223,28 @@ export async function publishDraft(
   }
 
   const metadata = cleanPublishInput(input);
+  const uploadedFolderId = dependencies.getUploadedFolderId().trim();
+
+  if (!uploadedFolderId) {
+    throw new AppError("Uploaded Shorts folder is not configured.", 400, "UPLOADED_FOLDER_MISSING");
+  }
 
   try {
-    const media = await dependencies.downloadDriveFile(draft.driveFileId);
-    const youtubeUpload = await dependencies.uploadToYoutube({
-      ...metadata,
-      media,
-      draft
-    });
+    const media = await runProviderStep("drive", () => dependencies.downloadDriveFile(draft.driveFileId));
+    const youtubeUpload = await runProviderStep("youtube", () =>
+      dependencies.uploadToYoutube({
+        ...metadata,
+        media,
+        draft
+      })
+    );
+    const copiedDriveFileId = await runProviderStep("drive", () =>
+      dependencies.copyUploadedDriveFile(draft.driveFileId, uploadedFolderId, draft.driveFileName)
+    );
     const history = dependencies.recordHistory({
       driveFileId: draft.driveFileId,
       driveFileName: draft.driveFileName,
+      copiedDriveFileId,
       youtubeVideoId: youtubeUpload.videoId,
       finalTitle: metadata.title,
       publishedUrl: youtubeUpload.url

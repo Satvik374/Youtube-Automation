@@ -8,8 +8,9 @@ describe("OAuth provider configuration", () => {
     assert.equal(getProviderConfig("youtube").callbackPath, "/api/auth/youtube/callback");
   });
 
-  it("uses readonly Drive and upload YouTube scopes", () => {
-    assert.ok(getProviderConfig("drive").scopes.includes("https://www.googleapis.com/auth/drive.readonly"));
+  it("uses write-capable Drive and upload YouTube scopes", () => {
+    assert.ok(getProviderConfig("drive").scopes.includes("https://www.googleapis.com/auth/drive"));
+    assert.ok(!getProviderConfig("drive").scopes.includes("https://www.googleapis.com/auth/drive.readonly"));
     assert.ok(getProviderConfig("youtube").scopes.includes("https://www.googleapis.com/auth/youtube.upload"));
   });
 
