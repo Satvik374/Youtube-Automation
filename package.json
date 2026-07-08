@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "next dev",
+    "dev": "node --disable-warning=ExperimentalWarning node_modules/next/dist/bin/next dev",
     "build": "next build",
     "lint": "eslint .",
     "test": "node --disable-warning=ExperimentalWarning --import tsx --test src/test/*.test.ts",
