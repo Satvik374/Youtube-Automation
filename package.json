@@ -7,8 +7,8 @@
     "dev": "next dev",
     "build": "next build",
     "lint": "eslint .",
-    "test": "tsx --test src/test/*.test.ts",
-    "test:watch": "tsx --test --watch src/test/*.test.ts"
+    "test": "node --disable-warning=ExperimentalWarning --import tsx --test src/test/*.test.ts",
+    "test:watch": "node --disable-warning=ExperimentalWarning --import tsx --test --watch src/test/*.test.ts"
   },
   "dependencies": {
     "googleapis": "^144.0.0",

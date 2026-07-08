@@ -1,6 +1,7 @@
 import { mkdirSync } from "node:fs";
+import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import type { DatabaseSync } from "node:sqlite";
 import type { GeneratedMetadata } from "./metadata";
 
 export type Provider = "drive" | "youtube";
@@ -70,6 +71,18 @@ export type CreateUploadHistoryInput = {
 };
 
 let database: DatabaseSync | null = null;
+type DatabaseSyncConstructor = new (location: string) => DatabaseSync;
+
+let databaseSyncConstructor: DatabaseSyncConstructor | null = null;
+const require = createRequire(import.meta.url);
+
+function getDatabaseSyncConstructor(): DatabaseSyncConstructor {
+  if (!databaseSyncConstructor) {
+    databaseSyncConstructor = (require("node:sqlite") as typeof import("node:sqlite")).DatabaseSync;
+  }
+
+  return databaseSyncConstructor;
+}
 
 function databasePath(): string {
   return process.env.SQLITE_PATH?.trim() || join(process.cwd(), "data", "app.sqlite");
@@ -82,14 +95,14 @@ export function getDb(): DatabaseSync {
 
   const path = databasePath();
   mkdirSync(dirname(path), { recursive: true });
-  database = new DatabaseSync(path);
+  database = new (getDatabaseSyncConstructor())(path);
   initializeSchema(database);
   return database;
 }
 
 export function resetDbForTests(path: string): void {
   database?.close();
-  database = new DatabaseSync(path);
+  database = new (getDatabaseSyncConstructor())(path);
   initializeSchema(database);
 }
 
