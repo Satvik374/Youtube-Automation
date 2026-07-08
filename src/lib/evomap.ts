@@ -1,4 +1,4 @@
-import { getServerConfig } from "./config";
+import { getEvomapConfig } from "./config";
 import { AppError } from "./errors";
 import { parseMetadataResponse, type GeneratedMetadata } from "./metadata";
 
@@ -24,7 +24,7 @@ function buildPrompt(fileName: string): string {
 }
 
 export async function generateMetadataFromEvomap(fileName: string): Promise<GeneratedMetadata> {
-  const config = getServerConfig();
+  const config = getEvomapConfig();
   const response = await fetch(chatCompletionsUrl(config.evomapBaseUrl), {
     method: "POST",
     headers: {

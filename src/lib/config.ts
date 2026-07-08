@@ -7,6 +7,18 @@ export type ServerConfig = {
   evomapModel: string;
 };
 
+export type GoogleConfig = {
+  appUrl: string;
+  googleClientId: string;
+  googleClientSecret: string;
+};
+
+export type EvomapConfig = {
+  evomapApiKey: string;
+  evomapBaseUrl: string;
+  evomapModel: string;
+};
+
 export type SetupStatus = {
   appUrl: string;
   redirectUris: {
@@ -57,16 +69,35 @@ export function getSetupStatus(env: NodeJS.ProcessEnv = process.env): SetupStatu
 }
 
 export function getServerConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
-  const setup = getSetupStatus(env);
+  return {
+    ...getGoogleConfig(env),
+    ...getEvomapConfig(env)
+  };
+}
 
-  if (setup.missing.length > 0) {
-    throw new Error(`Missing required environment variables: ${setup.missing.join(", ")}`);
+export function getGoogleConfig(env: NodeJS.ProcessEnv = process.env): GoogleConfig {
+  const appUrl = getAppUrl(env);
+  const missing = ["GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET"].filter((key) => !readEnv(env, key));
+
+  if (missing.length > 0) {
+    throw new Error(`Missing required environment variables: ${missing.join(", ")}`);
   }
 
   return {
-    appUrl: setup.appUrl,
+    appUrl,
     googleClientId: readEnv(env, "GOOGLE_CLIENT_ID"),
-    googleClientSecret: readEnv(env, "GOOGLE_CLIENT_SECRET"),
+    googleClientSecret: readEnv(env, "GOOGLE_CLIENT_SECRET")
+  };
+}
+
+export function getEvomapConfig(env: NodeJS.ProcessEnv = process.env): EvomapConfig {
+  const missing = ["EVOMAP_API_KEY"].filter((key) => !readEnv(env, key));
+
+  if (missing.length > 0) {
+    throw new Error(`Missing required environment variables: ${missing.join(", ")}`);
+  }
+
+  return {
     evomapApiKey: readEnv(env, "EVOMAP_API_KEY"),
     evomapBaseUrl: stripTrailingSlash(readEnv(env, "EVOMAP_BASE_URL") || DEFAULT_EVOMAP_BASE_URL),
     evomapModel: readEnv(env, "EVOMAP_MODEL") || DEFAULT_EVOMAP_MODEL

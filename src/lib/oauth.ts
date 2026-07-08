@@ -1,5 +1,5 @@
 import { google, type Auth } from "googleapis";
-import { getRedirectUri, getServerConfig } from "./config";
+import { getGoogleConfig, getRedirectUri } from "./config";
 import { getConnection, saveConnection, type ConnectionRow, type Provider } from "./db";
 import { AppError } from "./errors";
 
@@ -40,7 +40,7 @@ export function getProviderConfig(provider: AuthProvider): ProviderConfig {
 }
 
 export function createOAuthClient(provider: AuthProvider): Auth.OAuth2Client {
-  const config = getServerConfig();
+  const config = getGoogleConfig();
 
   return new google.auth.OAuth2(config.googleClientId, config.googleClientSecret, getRedirectUri(provider));
 }
