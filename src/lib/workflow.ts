@@ -229,18 +229,35 @@ export async function publishDraft(
     throw new AppError("Uploaded Shorts folder is not configured.", 400, "UPLOADED_FOLDER_MISSING");
   }
 
+  let youtubeUpload: YouTubeUploadResult;
+
   try {
     const media = await runProviderStep("drive", () => dependencies.downloadDriveFile(draft.driveFileId));
-    const youtubeUpload = await runProviderStep("youtube", () =>
+    youtubeUpload = await runProviderStep("youtube", () =>
       dependencies.uploadToYoutube({
         ...metadata,
         media,
         draft
       })
     );
-    const copiedDriveFileId = await runProviderStep("drive", () =>
+  } catch (error) {
+    dependencies.markDraftFailed(draft.id, error instanceof Error ? error.message : "Publish failed.");
+    throw error;
+  }
+
+  // The video is public on YouTube now. A Drive copy failure must not mark the draft
+  // as failed: the draft would stay retryable and the retry would upload the same
+  // video publicly a second time. Record the upload with no copied file id instead.
+  let copiedDriveFileId: string | null = null;
+  try {
+    copiedDriveFileId = await runProviderStep("drive", () =>
       dependencies.copyUploadedDriveFile(draft.driveFileId, uploadedFolderId, draft.driveFileName)
     );
+  } catch {
+    copiedDriveFileId = null;
+  }
+
+  try {
     const history = dependencies.recordHistory({
       driveFileId: draft.driveFileId,
       driveFileName: draft.driveFileName,
@@ -253,7 +270,8 @@ export async function publishDraft(
     dependencies.markDraftPublished(draft.id, youtubeUpload.videoId);
     return history;
   } catch (error) {
-    dependencies.markDraftFailed(draft.id, error instanceof Error ? error.message : "Publish failed.");
+    // The upload succeeded, so stop the draft from being retried even if saving failed.
+    dependencies.markDraftPublished(draft.id, youtubeUpload.videoId);
     throw error;
   }
 }
