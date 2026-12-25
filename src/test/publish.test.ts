@@ -141,6 +141,47 @@ describe("publishDraft", () => {
     assert.equal(recordedTitle, "Edited Public Title");
   });
 
+  it("keeps the draft published and records history when the Drive copy fails after the YouTube upload", async () => {
+    let failedCalled = false;
+    let publishedVideoId = "";
+    let historyVideoId = "";
+
+    const upload = await publishDraft(
+      12,
+      input,
+      makeDeps({
+        copyUploadedDriveFile: async () => {
+          throw new Error("Drive copy quota exceeded");
+        },
+        markDraftPublished: (_draftId, youtubeVideoId) => {
+          publishedVideoId = youtubeVideoId;
+        },
+        markDraftFailed: () => {
+          failedCalled = true;
+        },
+        recordHistory: (historyInput) => {
+          historyVideoId = historyInput.youtubeVideoId;
+          return {
+            id: 6,
+            driveFileId: historyInput.driveFileId,
+            driveFileName: historyInput.driveFileName,
+            copiedDriveFileId: historyInput.copiedDriveFileId ?? null,
+            youtubeVideoId: historyInput.youtubeVideoId,
+            finalTitle: historyInput.finalTitle,
+            publishedUrl: historyInput.publishedUrl,
+            publishedAt: "2026-07-08 11:00:00"
+          };
+        }
+      })
+    );
+
+    assert.equal(upload.youtubeVideoId, "yt-123");
+    assert.equal(upload.copiedDriveFileId, null);
+    assert.equal(historyVideoId, "yt-123");
+    assert.equal(publishedVideoId, "yt-123");
+    assert.equal(failedCalled, false);
+  });
+
   it("maps invalid Google authorization during YouTube upload to a reconnect error", async () => {
     let copyAttempted = false;
     let failedMessage = "";
