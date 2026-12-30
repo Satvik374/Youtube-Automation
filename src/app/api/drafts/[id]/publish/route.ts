@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { toErrorPayload } from "@/lib/errors";
 import { publishDraft } from "@/lib/workflow";
+import { getAppUrl } from "@/lib/config";
+import { assertSameSiteRequest } from "@/lib/request-guard";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -20,6 +22,7 @@ const PublishInputSchema = z.object({
 
 export async function POST(request: NextRequest, context: RouteContext) {
   try {
+    assertSameSiteRequest(request.headers, { mutating: true, appUrl: getAppUrl() });
     const { id } = await context.params;
     const draftId = Number(id);
 

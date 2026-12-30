@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { toErrorPayload } from "@/lib/errors";
 import { disconnectProvider, parseAuthProvider } from "@/lib/oauth";
+import { getAppUrl } from "@/lib/config";
+import { assertSameSiteRequest } from "@/lib/request-guard";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -11,8 +13,9 @@ type RouteContext = {
   }>;
 };
 
-export async function DELETE(_request: NextRequest, context: RouteContext) {
+export async function DELETE(request: NextRequest, context: RouteContext) {
   try {
+    assertSameSiteRequest(request.headers, { mutating: true, appUrl: getAppUrl() });
     const { provider: rawProvider } = await context.params;
     const provider = parseAuthProvider(rawProvider);
     await disconnectProvider(provider);

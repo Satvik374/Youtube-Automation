@@ -60,14 +60,15 @@ export function createOAuthClient(provider: AuthProvider): Auth.OAuth2Client {
   return new google.auth.OAuth2(config.googleClientId, config.googleClientSecret, getRedirectUri(provider));
 }
 
-export function getAuthorizationUrl(provider: AuthProvider): string {
+export function getAuthorizationUrl(provider: AuthProvider, state: string): string {
   const client = createOAuthClient(provider);
 
   return client.generateAuthUrl({
     access_type: "offline",
     prompt: "consent",
     scope: getProviderConfig(provider).scopes,
-    include_granted_scopes: true
+    include_granted_scopes: true,
+    state
   });
 }
 

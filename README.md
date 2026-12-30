@@ -92,6 +92,7 @@ npm run build
 ## Notes
 
 - This version is local-only and starts uploads only from the website button.
+- API routes refuse cross-site requests and untrusted Host values, and the Google OAuth flow verifies a single-use `state` cookie, so other websites cannot drive the dashboard or connect their own account. Keep `APP_URL` set to the exact origin you open the dashboard on.
 - There is no daily scheduler in this version.
 - YouTube videos are uploaded with privacy status `public`.
 - If OAuth fails after changing scopes or redirect URIs, disconnect and reconnect the affected account from the dashboard.
