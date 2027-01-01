@@ -97,8 +97,8 @@ export type PublishWorkflowDependencies = {
   downloadDriveFile: (fileId: string) => Promise<Readable>;
   uploadToYoutube: (input: PublishInput & { media: Readable; draft: UploadDraftRow }) => Promise<YouTubeUploadResult>;
   copyUploadedDriveFile: (fileId: string, folderId: string, fileName: string) => Promise<string>;
-  markDraftPublished: (draftId: number, youtubeVideoId: string) => void;
-  markDraftFailed: (draftId: number, message: string) => void;
+  markDraftPublished: (draftId: number, youtubeVideoId: string, claimToken?: string) => void;
+  markDraftFailed: (draftId: number, message: string, claimToken?: string) => void;
   recordHistory: (input: CreateUploadHistoryInput) => UploadHistoryRow;
   claimDraftForPublish: (draftId: number) => string | null;
   renewDraftPublishClaim: (draftId: number, token: string) => boolean;
@@ -260,11 +260,19 @@ export async function publishDraft(
   }
 
   // Keep the lease alive for slow uploads; it only expires if this process dies.
+  // A renewal that reports false means the lease was already reclaimed by
+  // another publisher: this one is stale, and its failure path must write
+  // nothing to the row (a late markDraftFailed would clear the new owner's
+  // claim and reopen the draft to a third, duplicate upload).
+  let claimLost = false;
   const renewTimer = setInterval(() => {
     try {
-      dependencies.renewDraftPublishClaim(draft.id, claimToken);
+      if (!dependencies.renewDraftPublishClaim(draft.id, claimToken)) {
+        claimLost = true;
+      }
     } catch {
-      // A failed renewal only matters if the lease then expires mid-upload.
+      // A renewal error only matters if the lease then expires mid-upload;
+      // the token-scoped writes below still cannot touch a reclaimer's row.
     }
   }, 5 * 60 * 1000);
   renewTimer.unref?.();
@@ -282,7 +290,9 @@ export async function publishDraft(
         })
       );
     } catch (error) {
-      dependencies.markDraftFailed(draft.id, error instanceof Error ? error.message : "Publish failed.");
+      if (!claimLost) {
+        dependencies.markDraftFailed(draft.id, error instanceof Error ? error.message : "Publish failed.", claimToken);
+      }
       dependencies.releaseDraftPublishClaim(draft.id, claimToken);
       throw error;
     }
@@ -309,11 +319,11 @@ export async function publishDraft(
         publishedUrl: youtubeUpload.url
       });
 
-      dependencies.markDraftPublished(draft.id, youtubeUpload.videoId);
+      dependencies.markDraftPublished(draft.id, youtubeUpload.videoId, claimToken);
       return history;
     } catch (error) {
       // The upload succeeded, so stop the draft from being retried even if saving failed.
-      dependencies.markDraftPublished(draft.id, youtubeUpload.videoId);
+      dependencies.markDraftPublished(draft.id, youtubeUpload.videoId, claimToken);
       throw error;
     }
   } finally {

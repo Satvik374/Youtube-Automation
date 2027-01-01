@@ -105,6 +105,57 @@ describe("draft publish claim", () => {
     assert.equal(claimDraftForPublish(draft.id), null);
   });
 
+  it("a stale publisher's late failure cannot clear the new owner's claim", () => {
+    const draft = makeDraft();
+    const start = new Date("2027-01-01T00:00:00.000Z");
+    const staleToken = claimDraftForPublish(draft.id, start);
+    assert.ok(staleToken);
+
+    // The first publisher stalls past its lease; a second one reclaims.
+    const reclaimAt = new Date(start.getTime() + 16 * 60 * 1000);
+    const ownerToken = claimDraftForPublish(draft.id, reclaimAt);
+    assert.ok(ownerToken);
+    assert.notEqual(ownerToken, staleToken);
+
+    // The slow first publisher finally fails. Its write must not wipe the
+    // new owner's claim or reopen the draft to a third publisher.
+    markDraftFailed(draft.id, "late failure", staleToken);
+    const after = getUploadDraft(draft.id);
+    assert.equal(after?.status, "pending");
+    assert.equal(after?.errorMessage, null);
+    assert.ok(after?.publishClaimedAt);
+    assert.equal(claimDraftForPublish(draft.id, reclaimAt), null);
+
+    // The current owner can still record its own failure and free the draft.
+    markDraftFailed(draft.id, "owner failure", ownerToken);
+    assert.equal(getUploadDraft(draft.id)?.status, "failed");
+    assert.equal(getUploadDraft(draft.id)?.publishClaimedAt, null);
+    assert.ok(claimDraftForPublish(draft.id, reclaimAt));
+  });
+
+  it("a stale publisher's late publish cannot overwrite the new owner's claim", () => {
+    const draft = makeDraft();
+    const start = new Date("2027-01-01T00:00:00.000Z");
+    const staleToken = claimDraftForPublish(draft.id, start);
+    assert.ok(staleToken);
+
+    const reclaimAt = new Date(start.getTime() + 16 * 60 * 1000);
+    const ownerToken = claimDraftForPublish(draft.id, reclaimAt);
+    assert.ok(ownerToken);
+
+    markDraftPublished(draft.id, "yt-stale", staleToken);
+    const after = getUploadDraft(draft.id);
+    assert.equal(after?.status, "pending");
+    assert.equal(after?.youtubeVideoId, null);
+    assert.ok(after?.publishClaimedAt);
+    assert.equal(claimDraftForPublish(draft.id, reclaimAt), null);
+
+    markDraftPublished(draft.id, "yt-owner", ownerToken);
+    assert.equal(getUploadDraft(draft.id)?.status, "published");
+    assert.equal(getUploadDraft(draft.id)?.youtubeVideoId, "yt-owner");
+    assert.equal(claimDraftForPublish(draft.id, reclaimAt), null);
+  });
+
   it("migrates a pre-claim database so existing drafts can be claimed", () => {
     const path = join(tmpdir(), `youtube-automation-${Date.now()}-${Math.random()}-old-schema.sqlite`);
     const old = new DatabaseSync(path);

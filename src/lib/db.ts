@@ -377,38 +377,46 @@ export function getUploadDraft(id: number): UploadDraftRow | null {
   return row ? mapDraft(row) : null;
 }
 
-export function markDraftPublished(id: number, youtubeVideoId: string): void {
-  getDb()
+// When a claim token is given, the write only lands if that publisher still
+// owns the claim. A slow publisher whose lease expired and was reclaimed must
+// not clear the new owner's claim: a late failure would reopen the draft to a
+// third publisher (the duplicate upload the claim exists to prevent), and a
+// late publish would overwrite the row with a stale video id. Callers without
+// a token keep the old unconditional behaviour. Returns whether a row changed.
+export function markDraftPublished(id: number, youtubeVideoId: string, claimToken?: string): boolean {
+  const result = getDb()
     .prepare(
       `
       UPDATE upload_drafts
       SET status = 'published', youtube_video_id = ?, error_message = NULL,
           publish_claim_token = NULL, publish_claimed_at = NULL, updated_at = CURRENT_TIMESTAMP
-      WHERE id = ?
+      WHERE id = ? AND (? IS NULL OR publish_claim_token = ?)
     `
     )
-    .run(youtubeVideoId, id);
+    .run(youtubeVideoId, id, claimToken ?? null, claimToken ?? null);
+  return Number(result.changes) > 0;
 }
 
-export function markDraftFailed(id: number, message: string): void {
-  getDb()
+export function markDraftFailed(id: number, message: string, claimToken?: string): boolean {
+  const result = getDb()
     .prepare(
       `
       UPDATE upload_drafts
       SET status = 'failed', error_message = ?,
           publish_claim_token = NULL, publish_claimed_at = NULL, updated_at = CURRENT_TIMESTAMP
-      WHERE id = ?
+      WHERE id = ? AND (? IS NULL OR publish_claim_token = ?)
     `
     )
-    .run(message, id);
+    .run(message, id, claimToken ?? null, claimToken ?? null);
+  return Number(result.changes) > 0;
 }
 
 // A publish claim is a lease on one draft: exactly one publisher may hold it, so a
 // double-click, a second tab, or a retried request cannot upload the same video
 // publicly twice. The lease expires so a crashed publish does not lock the draft
 // forever; a live publisher renews it while the upload runs. The token makes
-// renew/release owner-only, so a publisher whose lease expired and was reclaimed
-// cannot clear the new owner's claim.
+// renew/release and the published/failed writes owner-only, so a publisher
+// whose lease expired and was reclaimed cannot clear the new owner's claim.
 export const PUBLISH_CLAIM_LEASE_MS = 15 * 60 * 1000;
 
 export function claimDraftForPublish(id: number, now: Date = new Date()): string | null {
