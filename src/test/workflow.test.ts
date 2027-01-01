@@ -25,6 +25,7 @@ function makeDeps(overrides: Partial<DraftWorkflowDependencies> = {}): DraftWork
       status: "pending",
       youtubeVideoId: null,
       errorMessage: null,
+      publishClaimedAt: null,
       createdAt: "2026-07-08 10:00:00",
       updatedAt: "2026-07-08 10:00:00"
     }),

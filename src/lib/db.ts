@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
@@ -40,6 +41,7 @@ export type UploadDraftRow = {
   status: UploadDraftStatus;
   youtubeVideoId: string | null;
   errorMessage: string | null;
+  publishClaimedAt: string | null;
   createdAt: string;
   updatedAt: string;
 };
@@ -142,6 +144,8 @@ function initializeSchema(db: DatabaseSync): void {
       status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'published', 'failed')),
       youtube_video_id TEXT,
       error_message TEXT,
+      publish_claim_token TEXT,
+      publish_claimed_at TEXT,
       created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
       updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
     );
@@ -161,6 +165,14 @@ function initializeSchema(db: DatabaseSync): void {
   const historyColumns = db.prepare("PRAGMA table_info(upload_history)").all() as { name: string }[];
   if (!historyColumns.some((column) => column.name === "copied_drive_file_id")) {
     db.exec("ALTER TABLE upload_history ADD COLUMN copied_drive_file_id TEXT");
+  }
+
+  const draftColumns = db.prepare("PRAGMA table_info(upload_drafts)").all() as { name: string }[];
+  if (!draftColumns.some((column) => column.name === "publish_claim_token")) {
+    db.exec("ALTER TABLE upload_drafts ADD COLUMN publish_claim_token TEXT");
+  }
+  if (!draftColumns.some((column) => column.name === "publish_claimed_at")) {
+    db.exec("ALTER TABLE upload_drafts ADD COLUMN publish_claimed_at TEXT");
   }
 }
 
@@ -187,6 +199,7 @@ type UploadDraftDbRow = {
   status: UploadDraftStatus;
   youtube_video_id: string | null;
   error_message: string | null;
+  publish_claimed_at: string | null;
   created_at: string;
   updated_at: string;
 };
@@ -237,6 +250,7 @@ function mapDraft(row: UploadDraftDbRow): UploadDraftRow {
     status: row.status,
     youtubeVideoId: row.youtube_video_id,
     errorMessage: row.error_message,
+    publishClaimedAt: row.publish_claimed_at ?? null,
     createdAt: row.created_at,
     updatedAt: row.updated_at
   };
@@ -368,7 +382,8 @@ export function markDraftPublished(id: number, youtubeVideoId: string): void {
     .prepare(
       `
       UPDATE upload_drafts
-      SET status = 'published', youtube_video_id = ?, error_message = NULL, updated_at = CURRENT_TIMESTAMP
+      SET status = 'published', youtube_video_id = ?, error_message = NULL,
+          publish_claim_token = NULL, publish_claimed_at = NULL, updated_at = CURRENT_TIMESTAMP
       WHERE id = ?
     `
     )
@@ -380,11 +395,64 @@ export function markDraftFailed(id: number, message: string): void {
     .prepare(
       `
       UPDATE upload_drafts
-      SET status = 'failed', error_message = ?, updated_at = CURRENT_TIMESTAMP
+      SET status = 'failed', error_message = ?,
+          publish_claim_token = NULL, publish_claimed_at = NULL, updated_at = CURRENT_TIMESTAMP
       WHERE id = ?
     `
     )
     .run(message, id);
+}
+
+// A publish claim is a lease on one draft: exactly one publisher may hold it, so a
+// double-click, a second tab, or a retried request cannot upload the same video
+// publicly twice. The lease expires so a crashed publish does not lock the draft
+// forever; a live publisher renews it while the upload runs. The token makes
+// renew/release owner-only, so a publisher whose lease expired and was reclaimed
+// cannot clear the new owner's claim.
+export const PUBLISH_CLAIM_LEASE_MS = 15 * 60 * 1000;
+
+export function claimDraftForPublish(id: number, now: Date = new Date()): string | null {
+  const token = randomUUID();
+  const staleBefore = new Date(now.getTime() - PUBLISH_CLAIM_LEASE_MS).toISOString();
+  const result = getDb()
+    .prepare(
+      `
+      UPDATE upload_drafts
+      SET publish_claim_token = ?, publish_claimed_at = ?, updated_at = CURRENT_TIMESTAMP
+      WHERE id = ?
+        AND status IN ('pending', 'failed')
+        AND (publish_claimed_at IS NULL OR publish_claimed_at <= ?)
+    `
+    )
+    .run(token, now.toISOString(), id, staleBefore);
+
+  return Number(result.changes) > 0 ? token : null;
+}
+
+export function renewDraftPublishClaim(id: number, token: string, now: Date = new Date()): boolean {
+  const result = getDb()
+    .prepare(
+      `
+      UPDATE upload_drafts
+      SET publish_claimed_at = ?, updated_at = CURRENT_TIMESTAMP
+      WHERE id = ? AND publish_claim_token = ?
+    `
+    )
+    .run(now.toISOString(), id, token);
+
+  return Number(result.changes) > 0;
+}
+
+export function releaseDraftPublishClaim(id: number, token: string): void {
+  getDb()
+    .prepare(
+      `
+      UPDATE upload_drafts
+      SET publish_claim_token = NULL, publish_claimed_at = NULL, updated_at = CURRENT_TIMESTAMP
+      WHERE id = ? AND publish_claim_token = ?
+    `
+    )
+    .run(id, token);
 }
 
 export function insertUploadHistory(input: CreateUploadHistoryInput): UploadHistoryRow {

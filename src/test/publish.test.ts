@@ -21,6 +21,7 @@ const draft: UploadDraftRow = {
   status: "pending",
   youtubeVideoId: null,
   errorMessage: null,
+  publishClaimedAt: null,
   createdAt: "2026-07-08 10:00:00",
   updatedAt: "2026-07-08 10:00:00"
 };
@@ -43,6 +44,10 @@ function makeDeps(overrides: Partial<PublishWorkflowDependencies> = {}): Publish
     copyUploadedDriveFile: async () => "copied-drive-file-id",
     markDraftPublished: () => undefined,
     markDraftFailed: () => undefined,
+    claimDraftForPublish: () => "claim-token",
+    renewDraftPublishClaim: () => true,
+    releaseDraftPublishClaim: () => undefined,
+    isDriveFileAlreadyPublished: () => false,
     recordHistory: (historyInput) => ({
       id: 4,
       driveFileId: historyInput.driveFileId,
@@ -224,5 +229,89 @@ describe("publishDraft", () => {
 
     assert.equal(copyAttempted, false);
     assert.match(failedMessage, /Disconnect and reconnect YouTube/);
+  });
+
+  it("refuses a second publish while another publish holds the claim", async () => {
+    let uploadAttempted = false;
+
+    await assert.rejects(
+      () =>
+        publishDraft(
+          12,
+          input,
+          makeDeps({
+            claimDraftForPublish: () => null,
+            uploadToYoutube: async () => {
+              uploadAttempted = true;
+              return { videoId: "yt-dupe", url: "https://www.youtube.com/watch?v=yt-dupe" };
+            }
+          })
+        ),
+      (error) => {
+        assert.ok(error instanceof AppError);
+        assert.equal(error.status, 409);
+        assert.equal(error.code, "DRAFT_PUBLISH_IN_PROGRESS");
+        return true;
+      }
+    );
+
+    assert.equal(uploadAttempted, false);
+  });
+
+  it("refuses to publish a Drive file that is already in upload history", async () => {
+    let claimAttempted = false;
+    let uploadAttempted = false;
+
+    await assert.rejects(
+      () =>
+        publishDraft(
+          12,
+          input,
+          makeDeps({
+            isDriveFileAlreadyPublished: (driveFileId) => driveFileId === "drive-video-1",
+            claimDraftForPublish: () => {
+              claimAttempted = true;
+              return "claim-token";
+            },
+            uploadToYoutube: async () => {
+              uploadAttempted = true;
+              return { videoId: "yt-dupe", url: "https://www.youtube.com/watch?v=yt-dupe" };
+            }
+          })
+        ),
+      (error) => {
+        assert.ok(error instanceof AppError);
+        assert.equal(error.status, 409);
+        assert.equal(error.code, "VIDEO_ALREADY_PUBLISHED");
+        return true;
+      }
+    );
+
+    assert.equal(claimAttempted, false);
+    assert.equal(uploadAttempted, false);
+  });
+
+  it("releases the publish claim when the upload fails so the draft can be retried", async () => {
+    const released: Array<[number, string]> = [];
+
+    await assert.rejects(
+      () =>
+        publishDraft(
+          12,
+          input,
+          makeDeps({
+            claimDraftForPublish: () => "claim-abc",
+            releaseDraftPublishClaim: (draftId, token) => {
+              released.push([draftId, token]);
+            },
+            uploadToYoutube: async () => {
+              throw new Error("upload exploded");
+            }
+          })
+        ),
+      /upload exploded/
+    );
+
+    assert.deepEqual(released, [[12, "claim-abc"]]);
   });
 });

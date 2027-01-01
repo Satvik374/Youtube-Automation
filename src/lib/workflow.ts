@@ -1,5 +1,6 @@
 import type { Readable } from "node:stream";
 import {
+  claimDraftForPublish,
   createUploadDraft as createUploadDraftRecord,
   insertUploadHistory,
   getConnection,
@@ -8,6 +9,8 @@ import {
   getUploadedDriveFileIds as getUploadedDriveFileIdsRecord,
   markDraftFailed,
   markDraftPublished,
+  releaseDraftPublishClaim,
+  renewDraftPublishClaim,
   type CreateUploadHistoryInput,
   type CreateUploadDraftInput,
   type Provider,
@@ -97,6 +100,10 @@ export type PublishWorkflowDependencies = {
   markDraftPublished: (draftId: number, youtubeVideoId: string) => void;
   markDraftFailed: (draftId: number, message: string) => void;
   recordHistory: (input: CreateUploadHistoryInput) => UploadHistoryRow;
+  claimDraftForPublish: (draftId: number) => string | null;
+  renewDraftPublishClaim: (draftId: number, token: string) => boolean;
+  releaseDraftPublishClaim: (draftId: number, token: string) => void;
+  isDriveFileAlreadyPublished: (driveFileId: string) => boolean;
 };
 
 function defaultPublishWorkflowDependencies(): PublishWorkflowDependencies {
@@ -114,7 +121,11 @@ function defaultPublishWorkflowDependencies(): PublishWorkflowDependencies {
     copyUploadedDriveFile: copyDriveFileToFolder,
     markDraftPublished,
     markDraftFailed,
-    recordHistory: insertUploadHistory
+    recordHistory: insertUploadHistory,
+    claimDraftForPublish,
+    renewDraftPublishClaim,
+    releaseDraftPublishClaim,
+    isDriveFileAlreadyPublished: (driveFileId) => getUploadedDriveFileIdsRecord().has(driveFileId)
   };
 }
 
@@ -222,6 +233,12 @@ export async function publishDraft(
     throw new AppError("This draft is already published.", 409, "DRAFT_ALREADY_PUBLISHED");
   }
 
+  // A second draft for the same Drive file must not upload it again just because
+  // this draft itself is still pending.
+  if (dependencies.isDriveFileAlreadyPublished(draft.driveFileId)) {
+    throw new AppError("This video is already published.", 409, "VIDEO_ALREADY_PUBLISHED");
+  }
+
   const metadata = cleanPublishInput(input);
   const uploadedFolderId = dependencies.getUploadedFolderId().trim();
 
@@ -229,49 +246,77 @@ export async function publishDraft(
     throw new AppError("Uploaded Shorts folder is not configured.", 400, "UPLOADED_FOLDER_MISSING");
   }
 
-  let youtubeUpload: YouTubeUploadResult;
-
-  try {
-    const media = await runProviderStep("drive", () => dependencies.downloadDriveFile(draft.driveFileId));
-    youtubeUpload = await runProviderStep("youtube", () =>
-      dependencies.uploadToYoutube({
-        ...metadata,
-        media,
-        draft
-      })
+  // Claim after validation so a fixable input/config error does not burn the
+  // lease. From here exactly one publisher holds this draft: a double-click, a
+  // second tab, or a retried request gets a 409 instead of a duplicate public
+  // upload.
+  const claimToken = dependencies.claimDraftForPublish(draft.id);
+  if (!claimToken) {
+    throw new AppError(
+      "This draft is already being published. Wait for that publish to finish before retrying.",
+      409,
+      "DRAFT_PUBLISH_IN_PROGRESS"
     );
-  } catch (error) {
-    dependencies.markDraftFailed(draft.id, error instanceof Error ? error.message : "Publish failed.");
-    throw error;
   }
 
-  // The video is public on YouTube now. A Drive copy failure must not mark the draft
-  // as failed: the draft would stay retryable and the retry would upload the same
-  // video publicly a second time. Record the upload with no copied file id instead.
-  let copiedDriveFileId: string | null = null;
-  try {
-    copiedDriveFileId = await runProviderStep("drive", () =>
-      dependencies.copyUploadedDriveFile(draft.driveFileId, uploadedFolderId, draft.driveFileName)
-    );
-  } catch {
-    copiedDriveFileId = null;
-  }
+  // Keep the lease alive for slow uploads; it only expires if this process dies.
+  const renewTimer = setInterval(() => {
+    try {
+      dependencies.renewDraftPublishClaim(draft.id, claimToken);
+    } catch {
+      // A failed renewal only matters if the lease then expires mid-upload.
+    }
+  }, 5 * 60 * 1000);
+  renewTimer.unref?.();
 
   try {
-    const history = dependencies.recordHistory({
-      driveFileId: draft.driveFileId,
-      driveFileName: draft.driveFileName,
-      copiedDriveFileId,
-      youtubeVideoId: youtubeUpload.videoId,
-      finalTitle: metadata.title,
-      publishedUrl: youtubeUpload.url
-    });
+    let youtubeUpload: YouTubeUploadResult;
 
-    dependencies.markDraftPublished(draft.id, youtubeUpload.videoId);
-    return history;
-  } catch (error) {
-    // The upload succeeded, so stop the draft from being retried even if saving failed.
-    dependencies.markDraftPublished(draft.id, youtubeUpload.videoId);
-    throw error;
+    try {
+      const media = await runProviderStep("drive", () => dependencies.downloadDriveFile(draft.driveFileId));
+      youtubeUpload = await runProviderStep("youtube", () =>
+        dependencies.uploadToYoutube({
+          ...metadata,
+          media,
+          draft
+        })
+      );
+    } catch (error) {
+      dependencies.markDraftFailed(draft.id, error instanceof Error ? error.message : "Publish failed.");
+      dependencies.releaseDraftPublishClaim(draft.id, claimToken);
+      throw error;
+    }
+
+    // The video is public on YouTube now. A Drive copy failure must not mark the draft
+    // as failed: the draft would stay retryable and the retry would upload the same
+    // video publicly a second time. Record the upload with no copied file id instead.
+    let copiedDriveFileId: string | null = null;
+    try {
+      copiedDriveFileId = await runProviderStep("drive", () =>
+        dependencies.copyUploadedDriveFile(draft.driveFileId, uploadedFolderId, draft.driveFileName)
+      );
+    } catch {
+      copiedDriveFileId = null;
+    }
+
+    try {
+      const history = dependencies.recordHistory({
+        driveFileId: draft.driveFileId,
+        driveFileName: draft.driveFileName,
+        copiedDriveFileId,
+        youtubeVideoId: youtubeUpload.videoId,
+        finalTitle: metadata.title,
+        publishedUrl: youtubeUpload.url
+      });
+
+      dependencies.markDraftPublished(draft.id, youtubeUpload.videoId);
+      return history;
+    } catch (error) {
+      // The upload succeeded, so stop the draft from being retried even if saving failed.
+      dependencies.markDraftPublished(draft.id, youtubeUpload.videoId);
+      throw error;
+    }
+  } finally {
+    clearInterval(renewTimer);
   }
 }
